@@ -4,7 +4,9 @@
 ; Instalacion por usuario (sin permisos de administrador).
 
 #define MyAppName "CapturaPro"
-#define MyAppVersion "1.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.1.0"
+#endif
 #define MyAppPublisher "CapturaPro"
 #define MyAppExeName "CapturaPro.exe"
 

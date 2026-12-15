@@ -1,55 +1,50 @@
-# Genera el instalador unico CapturaPro-Setup-x.y.z.exe con Inno Setup.
-# Si la carpeta dist no existe, compila antes la app con build.ps1.
-$ErrorActionPreference = "Stop"
+# Genera el instalador de CapturaPro con Inno Setup. Reconstruye el dist por
+# defecto; -SkipBuild lo reutiliza. Version = APP_VERSION (fuente unica).
+param([switch]$SkipBuild)
 
+$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $distExe = Join-Path $root "dist\CapturaPro\CapturaPro.exe"
 
-if (-not (Test-Path $distExe)) {
-    Write-Host "== dist no encontrado: compilando la app primero ==" -ForegroundColor Cyan
+if ($SkipBuild -and (Test-Path $distExe)) {
+    Write-Host "Reutilizando dist (-SkipBuild)." -ForegroundColor DarkGray
+} else {
     & (Join-Path $PSScriptRoot "build.ps1")
+    if ($LASTEXITCODE -ne 0) { Write-Host "Fallo el build." -ForegroundColor Red; exit 1 }
 }
+if (-not (Test-Path $distExe)) { Write-Host "No existe el dist; abortando." -ForegroundColor Red; exit 1 }
 
-Write-Host "== Localizando Inno Setup (ISCC) ==" -ForegroundColor Cyan
-$iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+$initPy = Join-Path $root "capturapro\__init__.py"
+$m = Select-String -Path $initPy -Pattern 'APP_VERSION\s*=\s*"([^"]+)"'
+if (-not $m) { Write-Host "ERROR: no se encontro APP_VERSION." -ForegroundColor Red; exit 1 }
+$ver = $m.Matches[0].Groups[1].Value
+Write-Host "Version: $ver" -ForegroundColor Green
+
+$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
-    $cands = @(
-        "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-        "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-    )
-    $iscc = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1
+    foreach ($p in @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                     "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+                     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")) {
+        if (Test-Path $p) { $iscc = $p; break }
+    }
 }
 if (-not $iscc) {
-    Write-Host "ERROR: Inno Setup no encontrado. Instala con: winget install JRSoftware.InnoSetup --source winget" -ForegroundColor Red
+    Write-Host "No se encontro Inno Setup (ISCC.exe). winget install JRSoftware.InnoSetup" -ForegroundColor Red
     exit 1
 }
-Write-Host "ISCC: $iscc" -ForegroundColor Green
-
-New-Item -ItemType Directory -Force -Path (Join-Path $root "installer") | Out-Null
-
-Write-Host "== Compilando instalador ==" -ForegroundColor Cyan
 # Se compila a una carpeta TEMPORAL (via /O) porque el Windows Search Indexer
 # bloquea intermitentemente la carpeta de salida bajo el perfil e Inno falla con
 # "EndUpdateResource failed (110)". Luego se mueve a installer\.
-# (Mismo arreglo que CapturaStudio y GuiaClick.)
 $tmpOut = Join-Path $env:TEMP "CapturaPro_setup_build"
 New-Item -ItemType Directory -Force -Path $tmpOut | Out-Null
-& $iscc "/O$tmpOut" (Join-Path $PSScriptRoot "CapturaPro.iss")
-$code = $LASTEXITCODE
-
-if ($code -eq 0) {
-    $built = Get-ChildItem (Join-Path $tmpOut "CapturaPro-Setup-*.exe") -ErrorAction SilentlyContinue |
-             Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $built) {
-        Write-Host "`nNo se encontro el instalador compilado en $tmpOut." -ForegroundColor Red
-        exit 1
-    }
-    $dest = Join-Path $root ("installer\" + $built.Name)
-    Move-Item -Force -Path $built.FullName -Destination $dest
-    Write-Host "`n== LISTO ==" -ForegroundColor Green
-    Write-Host ("Instalador: {0}  ({1} MB)" -f $dest, [math]::Round((Get-Item $dest).Length/1MB,1))
-} else {
-    Write-Host "`nLa compilacion del instalador fallo (codigo $code)." -ForegroundColor Red
-    exit $code
+& $iscc "/DMyAppVersion=$ver" "/O$tmpOut" (Join-Path $PSScriptRoot "CapturaPro.iss")
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Fallo el instalador (codigo $LASTEXITCODE)." -ForegroundColor Red
+    exit $LASTEXITCODE
 }
+$built = Join-Path $tmpOut "CapturaPro-Setup-$ver.exe"
+$installerDir = Join-Path $root "installer"
+New-Item -ItemType Directory -Force -Path $installerDir | Out-Null
+$out = Join-Path $installerDir "CapturaPro-Setup-$ver.exe"
+Move-Item -Force -Path $built -Destination $out
+Write-Host "`nInstalador: $out" -ForegroundColor Green

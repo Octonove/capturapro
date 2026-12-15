@@ -25,12 +25,13 @@ logger = logging.getLogger(__name__)
 
 TOOLS = [
     ("arrow", "Flecha"),
-    ("rect", "Rectangulo"),
+    ("rect", "Rectángulo"),
     ("ellipse", "Elipse"),
-    ("line", "Linea"),
-    ("pen", "Lapiz"),
+    ("line", "Línea"),
+    ("pen", "Lápiz"),
     ("highlight", "Resaltador"),
     ("blur", "Difuminar"),
+    ("redact", "Tapar datos"),
     ("text", "Texto"),
 ]
 
@@ -125,7 +126,16 @@ def render_annotations(base: Image.Image, anns: list[Annotation]) -> Image.Image
             font = _load_font(a.font_size)
             draw.text(pts[0], a.text, fill=col, font=font)
 
-    return Image.alpha_composite(img, overlay).convert("RGB")
+    # Tapar al final impide que un resaltador posterior revele el fondo
+    # o que una anotación previa quede legible sobre la zona protegida.
+    result = Image.alpha_composite(img, overlay).convert("RGB")
+    draw = ImageDraw.Draw(result)
+    for a in anns:
+        if a.kind == "redact" and len(a.points) >= 2:
+            x0, y0, x1, y1 = _bbox(*a.points[:2])
+            draw.rectangle((math.floor(x0), math.floor(y0), math.ceil(x1), math.ceil(y1)),
+                           fill="black")
+    return result
 
 
 def _bbox(p0, p1):
@@ -186,7 +196,7 @@ class EditorWindow:
         )
         self.canvas.pack(padx=10, pady=10)
 
-        self.status = ttk.Label(self.win, text="Elige una herramienta y dibuja sobre la imagen.")
+        self.status = ttk.Label(self.win, text="Arrastra sobre la imagen. Para ocultar información usa «Tapar datos».")
         self.status.pack(fill="x", padx=10, pady=(0, 8))
 
         self.canvas.bind("<Button-1>", self._on_press)
@@ -200,24 +210,25 @@ class EditorWindow:
         self._redraw()
 
         self.win.update_idletasks()
-        self.win.minsize(self.disp_w + 40, self.disp_h + 140)
+        self.win.minsize(max(self.disp_w + 40, self.win.winfo_reqwidth()),
+                         self.win.winfo_reqheight())
 
     def _build_toolbar(self) -> None:
         bar = ttk.Frame(self.win, padding=6)
         bar.pack(fill="x")
 
         tools = ttk.Frame(bar)
-        tools.pack(side="left")
+        tools.pack(anchor="w", pady=(0, 6))
         for key, label in TOOLS:
             ttk.Radiobutton(tools, text=label, value=key,
                             variable=self.tool).pack(side="left", padx=1)
 
         right = ttk.Frame(bar)
-        right.pack(side="right")
+        right.pack(fill="x")
 
-        self.color_btn = tk.Button(right, text="Color", width=8, bg=self.color,
-                                   fg="white", relief="flat", command=self._pick_color)
-        self.color_btn.pack(side="left", padx=4)
+        ttk.Button(right, text="Color…", command=self._pick_color).pack(side="left")
+        self.swatch = tk.Label(right, width=3, bg=self.color, relief="solid", bd=1)
+        self.swatch.pack(side="left", padx=4)
 
         ttk.Label(right, text="Grosor").pack(side="left")
         ttk.Spinbox(right, from_=1, to=40, width=3,
@@ -229,14 +240,14 @@ class EditorWindow:
         ttk.Button(right, text="Deshacer", command=self.undo).pack(side="left", padx=2)
         ttk.Button(right, text="Rehacer", command=self.redo).pack(side="left", padx=2)
         ttk.Separator(right, orient="vertical").pack(side="left", fill="y", padx=6)
-        ttk.Button(right, text="Copiar", command=self.copy).pack(side="left", padx=2)
-        ttk.Button(right, text="Guardar", command=self.save).pack(side="left", padx=2)
+        ttk.Button(right, text="Guardar (Ctrl+S)", command=self.save).pack(side="right", padx=2)
+        ttk.Button(right, text="Copiar (Ctrl+C)", command=self.copy).pack(side="right", padx=2)
 
     def _pick_color(self) -> None:
         rgb, hexv = colorchooser.askcolor(color=self.color, parent=self.win)
         if hexv:
             self.color = hexv
-            self.color_btn.configure(bg=hexv)
+            self.swatch.configure(bg=hexv)
 
     # ----------------------------------------------------------- coordenadas
     def _to_image(self, x: float, y: float) -> tuple[float, float]:
@@ -317,6 +328,9 @@ class EditorWindow:
         elif tool == "ellipse":
             self._preview_id = self.canvas.create_oval(
                 x0, y0, x1, y1, outline=self.color, width=w)
+        elif tool == "redact":
+            self._preview_id = self.canvas.create_rectangle(
+                x0, y0, x1, y1, fill="black", outline="white", dash=(4, 3))
         elif tool == "blur":
             # Tk no puede previsualizar un blur real en vivo: rectangulo punteado
             # como guia; el difuminado autentico se ve al soltar (render PIL).
